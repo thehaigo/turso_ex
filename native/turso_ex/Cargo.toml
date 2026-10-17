@@ -1,0 +1,23 @@
+[package]
+name = "turso_ex"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "turso_ex"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+rustler = "=0.38.0"
+turso = { version = "=0.8.2", features = ["sync"] }
+tokio = { version = "1", features = ["full"] }
+once_cell = "1"
+fs4 = { version = "=0.13.1", default-features = false, features = ["sync"] }
+
+[patch.crates-io]
+turso = { path = "vendor/turso" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

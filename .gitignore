@@ -1,0 +1,46 @@
+# The directory Mix will write compiled artifacts to.
+/_build/
+
+# If you run "mix test --cover", coverage assets end up here.
+/cover/
+
+# The directory Mix downloads your dependencies sources to.
+/deps/
+
+# Where third-party dependencies like ExDoc output generated docs.
+/doc/
+
+# Temporary files, for example, from tests.
+/tmp/
+
+# If the VM crashes, it generates a dump, let's ignore it too.
+erl_crash.dump
+
+# Also ignore archive artifacts (built via "mix archive.build").
+*.ez
+
+# Ignore package tarball (built via "mix hex.build").
+turso_ex-*.tar
+*.tar
+
+/native/turso_ex/target/
+
+# Hex package inspection output and duplicated unpacked asset tarballs.
+/turso_ex-0.1.0/
+/native-assets/android-arm64-v8a/turso_ex_android_arm64-0.1.0/
+/native-assets/ios-device/turso_ex_ios_device-0.1.0/
+/native-assets/ios-simulator/turso_ex_ios_simulator-0.1.0/
+
+# Standalone iOS build outputs; distributable archives live in native-assets/*.
+/priv/native/ios/
+
+# Local credentials, databases, and OS metadata.
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+.DS_Store
