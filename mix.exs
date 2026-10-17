@@ -57,7 +57,9 @@ defmodule TursoEx.MixProject do
         "scripts/cloud_sync_acceptance.sh",
         "scripts/local_sync_auth_proxy.py",
         "scripts/local_sync_auth_recovery.py",
-        "scripts/local_sync_auth_recovery_acceptance.exs"
+        "scripts/local_sync_auth_recovery_acceptance.exs",
+        "scripts/local_sync_offline_acceptance.py",
+        "scripts/local_sync_offline_acceptance.exs"
       ]
     ]
   end
