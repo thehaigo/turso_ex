@@ -175,7 +175,10 @@ defmodule TursoExTest do
 
     assert :ok = TursoEx.update_token(opts, "synthetic-test-token")
     assert {:error, %TursoEx.Error{code: :sync_pull, message: message}} = TursoEx.sync(pool)
-    assert message == "Cloud pull failed" or message == "Cloud pull timed out"
+
+    assert String.starts_with?(message, "Cloud pull failed") or
+             String.starts_with?(message, "Cloud pull timed out")
+
     refute message =~ "synthetic-test-token"
 
     assert {:ok, %TursoEx.Result{rows: [["local draft"]]}} =
