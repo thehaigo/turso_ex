@@ -12,6 +12,10 @@ case "$target" in
     [ -f "$built" ] || built="$root/native/turso_ex/target/release/libturso_ex.so"
     mkdir -p "$root/priv/native"
     cp "$built" "$root/priv/native/libturso_ex.so"
+    if [ "$(uname -s)" = "Darwin" ]; then
+      codesign --force --sign - "$root/priv/native/libturso_ex.so"
+      codesign --verify --strict "$root/priv/native/libturso_ex.so"
+    fi
     ;;
   aarch64-apple-ios|aarch64-apple-ios-sim)
     IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET:-17.4} \

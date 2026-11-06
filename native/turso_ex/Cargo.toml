@@ -17,6 +17,7 @@ fs4 = { version = "=0.13.1", default-features = false, features = ["sync"] }
 
 [patch.crates-io]
 turso = { path = "vendor/turso" }
+turso_sync_engine = { path = "vendor/turso_sync_engine" }
 
 [profile.release]
 lto = "thin"

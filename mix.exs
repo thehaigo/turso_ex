@@ -16,7 +16,7 @@ defmodule TursoEx.MixProject do
   end
 
   def application do
-    [extra_applications: [:logger], mod: {TursoEx.Application, []}]
+    [extra_applications: [:crypto, :logger, :public_key], mod: {TursoEx.Application, []}]
   end
 
   defp deps do
@@ -30,7 +30,7 @@ defmodule TursoEx.MixProject do
 
   defp package do
     [
-      licenses: ["MIT"],
+      licenses: ["MIT", "MPL-2.0"],
       links: %{"Turso Rust engine" => "https://github.com/tursodatabase/turso"},
       files: [
         ".formatter.exs",
@@ -44,10 +44,17 @@ defmodule TursoEx.MixProject do
         "native/turso_ex/Cargo.lock",
         "native/turso_ex/src",
         "native/turso_ex/vendor/turso",
+        "native/turso_ex/vendor/turso_sync_engine",
         "native/turso_ex/UPSTREAM.md",
         "priv/native/libturso_ex.so",
+        "priv/native/native-artifact.manifest",
+        "priv/native/cacert.pem",
         "priv/native/SHA256SUMS",
         "scripts/build-native.sh",
+        "scripts/build-platform-target.sh",
+        "scripts/native-input-fingerprint.sh",
+        "scripts/check-native-artifact-manifest.sh",
+        "scripts/test-native-artifact-manifest.sh",
         "scripts/check-native.sh",
         "scripts/update-checksums.sh",
         "scripts/local_sync_timeout_retry.py",

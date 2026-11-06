@@ -2,11 +2,14 @@ defmodule TursoEx do
   @moduledoc """
   DBConnection entry point for the official Rust Turso engine.
 
-  Offline data that must be synchronized later has to be created with a
-  `:remote_url` from the start. Such databases use Turso's sync engine with
-  `bootstrap_if_empty(false)`, so opening and writing locally does not require
-  an auth token or an initial network request. Call `update_token/2` after the
-  user authenticates, then `sync/1` to exchange changes.
+  Data that must be synchronized later has to use Turso's sync engine from its
+  first write. If the remote endpoint is not known yet, open with
+  `sync_enabled: true` and no `:remote_url`; this uses deferred bootstrap and
+  needs no token or network request for local SQL. After the endpoint is known,
+  close every handle and reopen the same path with `sync_enabled: true` and the
+  chosen `:remote_url`, then call `update_token/2` after authentication and
+  `sync/1`. A plain local-only database opened without `sync_enabled: true` does
+  not retroactively track prior writes for sync.
 
   Every managed DBConnection connection enables and verifies foreign-key
   enforcement. Direct calls to `TursoEx.Native` are low-level and retain the
@@ -17,9 +20,10 @@ defmodule TursoEx do
   A physical database path has one active connection mode and remote endpoint
   in this BEAM application. Pools using the same path and configuration share
   one database handle. A different mode or endpoint is rejected until every
-  handle is closed. Reopening a local-only file with `:remote_url` after close
-  is an explicit configuration change, not a guarantee that its previous
-  writes become sync-tracked. Keep `:remote_url` configured on every open of a
+  handle is closed. For a file created with `sync_enabled: true` and no URL,
+  reopen it with the selected `:remote_url` after all handles close. A plain
+  local-only file is not guaranteed to sync-track earlier writes when opened
+  later with `:remote_url`. Keep `sync_enabled: true` for every open of a
   sync-managed file; do not reopen it local-only.
   """
 

@@ -15,7 +15,10 @@ defmodule TursoEx.Native do
   end
 
   def open_local(_path), do: :erlang.nif_error(:nif_not_loaded)
-  def open_sync(_path, _remote_url, _auth_token_or_nil), do: :erlang.nif_error(:nif_not_loaded)
+
+  def open_sync(_path, _remote_url_or_nil, _auth_token_or_nil, _ca_bundle_pem_or_nil),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   def connect(_database), do: :erlang.nif_error(:nif_not_loaded)
 
   def execute(connection, sql, params),

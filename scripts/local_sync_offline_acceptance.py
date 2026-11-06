@@ -66,7 +66,7 @@ def copy_family(source, destination):
         shutil.copy2(member, Path(f"{destination}{suffix}"))
 
 
-def run_mix(mix, phase, work, remote_url):
+def run_mix(mix, phase, work, remote_url=None):
     environment = os.environ.copy()
     for key in list(environment):
         if key.upper().startswith(("TURSO_", "LIBSQL_")):
@@ -77,9 +77,10 @@ def run_mix(mix, phase, work, remote_url):
             "MIX_ENV": "dev",
             "TURSO_EX_PHASE": phase,
             "TURSO_EX_TEST_DIR": str(work),
-            "TURSO_EX_REMOTE_URL": remote_url,
         }
     )
+    if remote_url is not None:
+        environment["TURSO_EX_REMOTE_URL"] = remote_url
     if phase == "safe_copy_resume":
         environment["TURSO_EX_SOURCE_COPY"] = str(work / "standalone-safe-source-copy.db")
     return subprocess.run(
@@ -171,6 +172,16 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="turso-ex-offline-schema-") as temporary:
         work = Path(temporary)
+
+        # Build the primary case before any endpoint exists or is selected.
+        # A new loopback URL is assigned only after this BEAM process exits.
+        deferred = work / "deferred-url"
+        deferred.mkdir()
+        run_mix(mix, "deferred_seed", deferred)
+        if any(deferred.glob("*-server.db*")):
+            raise RuntimeError("deferred URL seed unexpectedly created a sync server file")
+        server_phase(binary, mix, deferred, "deferred-url-sync", "deferred_sync")
+
         port = free_port()
         offline_url = f"http://127.0.0.1:{port}"
 

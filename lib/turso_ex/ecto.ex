@@ -14,7 +14,9 @@ if Code.ensure_loaded?(Ecto.Adapters.SQL) do
           database: "my_app.db",
           pool_size: 5
 
-    `:database`, `:remote_url`, and `:auth_token` are forwarded to Turso.
+    `:database`, `:remote_url`, `:auth_token`, and `:sync_enabled` are forwarded
+    to Turso. Set `sync_enabled: true` to use the sync engine before a remote
+    endpoint is known; after closing the Repo, restart it with `remote_url`.
     `:memory` and `":memory:"` open an in-memory database; use `pool_size: 1`
     when using an in-memory repo so all operations share the same handle.
 

@@ -2794,6 +2794,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "mimalloc",
+ "rustls",
  "thiserror",
  "tokio",
  "tracing",
@@ -2957,8 +2958,6 @@ dependencies = [
 [[package]]
 name = "turso_sync_engine"
 version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f188ee2458899c017b95d1d100b87b2a22628a48b9a8e91e753006af6e8fd391"
 dependencies = [
  "base64",
  "bytes",

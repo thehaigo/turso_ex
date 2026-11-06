@@ -3,6 +3,7 @@ use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, ResourceArc, Term};
 use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,12 +17,57 @@ mod atoms {
         constraint,
         io,
         timeout,
+        sync_pull,
+        sync_push,
         error,
         blob,
     }
 }
 
 type NifError = (Atom, String);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncPhase {
+    Pull = 1,
+    Push = 2,
+}
+
+impl SyncPhase {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Pull => "sync_pull",
+            Self::Push => "sync_push",
+        }
+    }
+
+    fn atom(self) -> Atom {
+        match self {
+            Self::Pull => atoms::sync_pull(),
+            Self::Push => atoms::sync_push(),
+        }
+    }
+
+    fn message(self, timed_out: bool) -> &'static str {
+        match (self, timed_out) {
+            (Self::Pull, false) => "Cloud pull failed",
+            (Self::Pull, true) => "Cloud pull timed out",
+            (Self::Push, false) => "Cloud push failed",
+            (Self::Push, true) => "Cloud push timed out",
+        }
+    }
+}
+
+fn sync_phase_error(phase: SyncPhase, timed_out: bool) -> NifError {
+    (phase.atom(), phase.message(timed_out).into())
+}
+
+fn sync_phase_error_with_source(phase: SyncPhase, error: &turso::Error) -> NifError {
+    (phase.atom(), sync_phase_message_with_source(phase, error))
+}
+
+fn sync_phase_message_with_source(phase: SyncPhase, error: &turso::Error) -> String {
+    format!("{}; source_error={error}", phase.message(false))
+}
 static RT: Lazy<Runtime> = Lazy::new(|| Runtime::new().expect("failed to create Turso runtime"));
 const DEFAULT_QUERY_TIMEOUT_MS: u64 = 15_000;
 const MAX_NATIVE_TIMEOUT_MS: u64 = 300_000;
@@ -311,15 +357,25 @@ fn open_local(path: String) -> Result<ResourceArc<DatabaseResource>, NifError> {
 #[rustler::nif(schedule = "DirtyIo")]
 fn open_sync(
     path: String,
-    remote_url: String,
+    remote_url: Option<String>,
     auth_token: Option<String>,
+    ca_bundle_pem: Option<String>,
 ) -> Result<ResourceArc<DatabaseResource>, NifError> {
     let token = Arc::new(RwLock::new(auth_token));
     let token_provider = Arc::clone(&token);
     let database = RT
         .block_on(async move {
-            turso::sync::Builder::new_remote(&path)
-                .with_remote_url(remote_url)
+            let builder = turso::sync::Builder::new_remote(&path).bootstrap_if_empty(false);
+            let builder = match remote_url {
+                Some(remote_url) => builder.with_remote_url(remote_url),
+                None => builder,
+            };
+            let builder = match ca_bundle_pem {
+                Some(ca_bundle_pem) => builder.with_ca_bundle_pem(ca_bundle_pem),
+                None => builder,
+            };
+
+            builder
                 .with_auth_token_fn(move || {
                     let token_provider = Arc::clone(&token_provider);
                     async move {
@@ -332,7 +388,6 @@ fn open_sync(
                             })
                     }
                 })
-                .bootstrap_if_empty(false)
                 .build()
                 .await
         })
@@ -725,24 +780,55 @@ fn sync(database: ResourceArc<DatabaseResource>, timeout_ms: u64) -> Result<Atom
     };
 
     let deadline = std::time::Duration::from_millis(timeout_ms.clamp(1, 300_000));
+    let active_phase = AtomicU8::new(SyncPhase::Pull as u8);
+
     match RT.block_on(async {
         tokio::time::timeout(deadline, async {
-            database.pull().await.map_err(classify)?;
-            database.push().await.map_err(classify)?;
+            database
+                .pull()
+                .await
+                .map_err(|error| sync_phase_error_with_source(SyncPhase::Pull, &error))?;
+            active_phase.store(SyncPhase::Push as u8, Ordering::Relaxed);
+            database
+                .push()
+                .await
+                .map_err(|error| sync_phase_error_with_source(SyncPhase::Push, &error))?;
             Ok::<(), NifError>(())
         })
         .await
     }) {
         Ok(result) => result?,
-        Err(_) => {
-            return Err((
-                atoms::timeout(),
-                "sync deadline exceeded; the in-flight Rust sync future was cancelled".into(),
-            ))
+        Err(_) if active_phase.load(Ordering::Relaxed) == SyncPhase::Pull as u8 => {
+            return Err(sync_phase_error(SyncPhase::Pull, true))
         }
+        Err(_) => return Err(sync_phase_error(SyncPhase::Push, true)),
     }
 
     Ok(atoms::ok())
+}
+
+#[cfg(test)]
+mod sync_phase_tests {
+    use super::{sync_phase_message_with_source, SyncPhase};
+
+    #[test]
+    fn pull_and_push_failures_keep_distinct_safe_codes_and_messages() {
+        assert_eq!(SyncPhase::Pull.code(), "sync_pull");
+        assert_eq!(SyncPhase::Pull.message(false), "Cloud pull failed");
+        assert_eq!(SyncPhase::Pull.message(true), "Cloud pull timed out");
+        assert_eq!(SyncPhase::Push.code(), "sync_push");
+        assert_eq!(SyncPhase::Push.message(false), "Cloud push failed");
+        assert_eq!(SyncPhase::Push.message(true), "Cloud push timed out");
+    }
+
+    #[test]
+    fn engine_failure_keeps_the_original_error_for_debug_inspection() {
+        let error = turso::Error::Error("synthetic provider response detail".to_string());
+        let message = sync_phase_message_with_source(SyncPhase::Push, &error);
+
+        assert!(message.starts_with("Cloud push failed; source_error="));
+        assert!(message.contains("synthetic provider response detail"));
+    }
 }
 
 #[rustler::nif(schedule = "DirtyIo")]

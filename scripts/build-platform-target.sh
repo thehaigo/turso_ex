@@ -2,7 +2,7 @@
 set -eu
 
 if [ "$#" -ne 1 ]; then
-  echo "usage: $0 linux-x86_64-gnu|linux-aarch64-gnu|windows-x86_64-msvc|android-arm64-v8a" >&2
+  echo "usage: $0 macos-arm64|ios-device|ios-simulator-arm64|linux-x86_64-gnu|linux-aarch64-gnu|windows-x86_64-msvc|android-arm64-v8a" >&2
   exit 2
 fi
 
@@ -30,24 +30,34 @@ sha256_stream() {
   fi
 }
 
-source_tree_sha256() {
-  find "$root" \
-    \( -type d \( -name .git -o -name _build -o -name deps -o -name target -o -name turso_ex-0.1.0 -o -name turso_ex_ios_device-0.1.0 -o -name turso_ex_ios_simulator-0.1.0 \) \
-       -o -type d -path '*/priv/native' \
-       -o -type f \( -name '*.tar' -o -name '.DS_Store' \) \) -prune \
-    -o -type f -print |
-    LC_ALL=C sort |
-    while IFS= read -r path; do
-      relpath=$(printf '%s\n' "$path" | sed "s|^$root/||")
-      printf '%s  %s\n' "$(sha256_file "$path")" "$relpath"
-    done |
-    sha256_stream | awk '{print $1}'
-}
-
 key=$1
-source_hash_before=$(source_tree_sha256)
+input_hash_before=$("$root/scripts/native-input-fingerprint.sh" "$root")
+build_script_hash_before=$(sha256_file "$root/scripts/build-platform-target.sh")
+fingerprint_script_hash_before=$(sha256_file "$root/scripts/native-input-fingerprint.sh")
+source_artifact=
 
 case "$key" in
+  macos-arm64)
+    triple=aarch64-apple-darwin
+    artifact=libturso_ex.so
+    source_artifact=libturso_ex.dylib
+    kind=mach-o-dylib
+    expected_host=$triple
+    ;;
+  ios-device)
+    triple=aarch64-apple-ios
+    artifact=libturso_ex.a
+    source_artifact=$artifact
+    kind=static-archive
+    expected_host=
+    ;;
+  ios-simulator-arm64)
+    triple=aarch64-apple-ios-sim
+    artifact=libturso_ex.a
+    source_artifact=$artifact
+    kind=static-archive
+    expected_host=
+    ;;
   linux-x86_64-gnu)
     triple=x86_64-unknown-linux-gnu
     artifact=libturso_ex.so
@@ -78,6 +88,10 @@ case "$key" in
     ;;
 esac
 
+if [ -z "$source_artifact" ]; then
+  source_artifact=$artifact
+fi
+
 command -v cargo >/dev/null 2>&1 || { echo "cargo is required for maintainer builds" >&2; exit 1; }
 command -v rustc >/dev/null 2>&1 || { echo "rustc is required for maintainer builds" >&2; exit 1; }
 [ -f "$crate" ] || { echo "missing Cargo manifest: $crate" >&2; exit 1; }
@@ -96,11 +110,26 @@ case "$key" in
       exit 1
     }
     ;;
+  macos-*)
+    [ "$host" = "$expected_host" ] || {
+      echo "$key must be built in a native $expected_host environment; current Rust host is $host" >&2
+      exit 1
+    }
+    ;;
   android-*)
     case "$host" in
       *-apple-darwin|*-unknown-linux-gnu) ;;
       *)
         echo "Android cross-build host must be macOS or Linux; current Rust host is $host" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  ios-*)
+    case "$host" in
+      *-apple-darwin) ;;
+      *)
+        echo "iOS cross-build host must be macOS; current Rust host is $host" >&2
         exit 1
         ;;
     esac
@@ -128,6 +157,10 @@ fi
 mkdir -p "$cargo_target_root"
 
 ndk_version=none
+ios_deployment_target=none
+apple_sdk_version=none
+xcode_version=none
+linker_sha256=none
 if [ "$key" = android-arm64-v8a ]; then
   ndk_root=$(printenv ANDROID_NDK_HOME 2>/dev/null || true)
   [ -n "$ndk_root" ] || ndk_root=$(printenv ANDROID_NDK_ROOT 2>/dev/null || true)
@@ -157,25 +190,62 @@ if [ "$key" = android-arm64-v8a ]; then
   CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android26-clang" \
   AR_aarch64_linux_android="$ndk_bin/llvm-ar" \
     cargo build --manifest-path "$crate" --locked --release --target "$triple"
+elif [ "$key" = ios-device ] || [ "$key" = ios-simulator-arm64 ]; then
+  ios_deployment_target=$(printenv TURSO_IOS_DEPLOYMENT_TARGET 2>/dev/null || true)
+  [ -n "$ios_deployment_target" ] || ios_deployment_target=17.4
+  case "$ios_deployment_target" in
+    *[!0-9.]*|.*|*.|*..*)
+      echo "TURSO_IOS_DEPLOYMENT_TARGET must be a numeric version such as 17.4" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$key" = ios-device ]; then
+    sdk=iphoneos
+    linker_variable=CARGO_TARGET_AARCH64_APPLE_IOS_LINKER
+  else
+    sdk=iphonesimulator
+    linker_variable=CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER
+  fi
+  linker=$(xcrun --sdk "$sdk" --find clang)
+  sdk_root=$(xcrun --sdk "$sdk" --show-sdk-path)
+  apple_sdk_version=$(xcrun --sdk "$sdk" --show-sdk-version)
+  xcode_version=$(xcodebuild -version | tr '\n' ' ')
+  linker_sha256=$(sha256_file "$linker")
+  env "$linker_variable=$linker" \
+    SDKROOT="$sdk_root" \
+    IPHONEOS_DEPLOYMENT_TARGET="$ios_deployment_target" \
+    CARGO_TARGET_DIR="$cargo_target_root" \
+    cargo build --manifest-path "$crate" --locked --release --target "$triple"
 else
   CARGO_TARGET_DIR="$cargo_target_root" \
     cargo build --manifest-path "$crate" --locked --release --target "$triple"
 fi
 
-source_hash_after=$(source_tree_sha256)
-[ "$source_hash_before" = "$source_hash_after" ] || {
-  echo "native source changed during the build; discard this output and rerun after the source is frozen" >&2
+input_hash_after=$("$root/scripts/native-input-fingerprint.sh" "$root")
+[ "$input_hash_before" = "$input_hash_after" ] || {
+  echo "native build inputs changed during the build; discard this output and rerun after the inputs are frozen" >&2
   exit 1
 }
-source_hash=$source_hash_after
+build_script_hash_after=$(sha256_file "$root/scripts/build-platform-target.sh")
+[ "$build_script_hash_before" = "$build_script_hash_after" ] || {
+  echo "native build script changed during the build; discard this output and rerun after the scripts are frozen" >&2
+  exit 1
+}
+fingerprint_script_hash_after=$(sha256_file "$root/scripts/native-input-fingerprint.sh")
+[ "$fingerprint_script_hash_before" = "$fingerprint_script_hash_after" ] || {
+  echo "native input fingerprint script changed during the build; discard this output and rerun after the scripts are frozen" >&2
+  exit 1
+}
+input_hash=$input_hash_after
 lock_hash=$(sha256_file "$root/native/turso_ex/Cargo.lock")
-built="$cargo_target_root/$triple/release/$artifact"
+build_script_hash=$build_script_hash_after
+built="$cargo_target_root/$triple/release/$source_artifact"
 [ -f "$built" ] || {
   echo "build completed but expected artifact was not produced: $built" >&2
   exit 1
 }
 
-destination="$output_root/$key/$source_hash"
+destination="$output_root/$key/${input_hash}-${build_script_hash}-${fingerprint_script_hash_after}"
 [ ! -e "$destination" ] || {
   echo "refusing to overwrite existing artifact set: $destination" >&2
   exit 1
@@ -188,19 +258,25 @@ artifact_bytes=$(wc -c < "$destination/$artifact" | tr -d '[:space:]')
 rustc_version=$(rustc --version)
 cargo_version=$(cargo --version)
 {
-  printf 'format=1\n'
+  printf 'format=2\n'
   printf 'platform=%s\n' "$key"
   printf 'target_triple=%s\n' "$triple"
   printf 'artifact=%s\n' "$artifact"
   printf 'artifact_kind=%s\n' "$kind"
   printf 'artifact_sha256=%s\n' "$artifact_hash"
   printf 'artifact_size_bytes=%s\n' "$artifact_bytes"
-  printf 'source_tree_sha256=%s\n' "$source_hash"
+  printf 'native_inputs_sha256=%s\n' "$input_hash"
+  printf 'build_script_sha256=%s\n' "$build_script_hash"
+  printf 'fingerprint_script_sha256=%s\n' "$fingerprint_script_hash_after"
   printf 'cargo_lock_sha256=%s\n' "$lock_hash"
   printf 'rustc_host=%s\n' "$host"
   printf 'rustc_version=%s\n' "$rustc_version"
   printf 'cargo_version=%s\n' "$cargo_version"
   printf 'android_ndk_revision=%s\n' "$ndk_version"
+  printf 'ios_deployment_target=%s\n' "$ios_deployment_target"
+  printf 'apple_sdk_version=%s\n' "$apple_sdk_version"
+  printf 'xcode_version=%s\n' "$xcode_version"
+  printf 'linker_sha256=%s\n' "$linker_sha256"
 } > "$destination/native-artifact.manifest"
 
 (
@@ -213,6 +289,6 @@ cargo_version=$(cargo --version)
 )
 
 printf 'Built %s for %s\n' "$artifact" "$triple"
-printf 'Source tree SHA-256: %s\n' "$source_hash"
+printf 'Native inputs SHA-256: %s\n' "$input_hash"
 printf 'Artifact: %s\n' "$destination/$artifact"
 printf 'Manifest: %s\n' "$destination/native-artifact.manifest"

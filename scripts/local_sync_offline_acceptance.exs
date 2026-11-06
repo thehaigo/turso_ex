@@ -1,9 +1,9 @@
 phase = System.fetch_env!("TURSO_EX_PHASE")
 test_dir = System.fetch_env!("TURSO_EX_TEST_DIR")
-remote_url = System.fetch_env!("TURSO_EX_REMOTE_URL")
+remote_url = System.get_env("TURSO_EX_REMOTE_URL")
 peer_url = System.get_env("TURSO_EX_PEER_URL")
 
-unless String.starts_with?(remote_url, "http://127.0.0.1:") and
+unless (is_nil(remote_url) or String.starts_with?(remote_url, "http://127.0.0.1:")) and
          (is_nil(peer_url) or String.starts_with?(peer_url, "http://127.0.0.1:")) do
   raise "acceptance endpoints must use IPv4 loopback"
 end
@@ -31,6 +31,50 @@ defmodule LocalSyncOfflineAcceptance do
     IO.puts("offline_sync_ready_crud_schema=PASS")
     IO.puts("offline_modes_same_exact_rows=PASS")
     IO.puts("server_started_after_seed=PASS")
+  end
+
+  def run("deferred_seed", test_dir, nil, _peer_url) do
+    database = Path.join(test_dir, "deferred-sync.db")
+    opts = [database: database, sync_enabled: true, pool_size: 1]
+
+    seed_database!(opts)
+    with_pool(opts, &verify_dataset!/1)
+
+    IO.puts("remote_url_absent_from_seed_process=PASS")
+    IO.puts("sync_engine_opened_without_remote_or_token=PASS")
+    IO.puts("offline_crud_and_schema_with_deferred_url=PASS")
+    IO.puts("no_sync_server_existed_during_seed=PASS")
+  end
+
+  def run("deferred_sync", test_dir, remote_url, _peer_url)
+      when is_binary(remote_url) do
+    database = Path.join(test_dir, "deferred-sync.db")
+    peer = Path.join(test_dir, "deferred-sync-peer.db")
+    opts = [database: database, remote_url: remote_url, auth_token: nil, pool_size: 1]
+    peer_opts = [database: peer, remote_url: remote_url, auth_token: nil, pool_size: 1]
+
+    with_pool(opts, fn pool ->
+      verify_dataset!(pool)
+
+      :ok =
+        TursoEx.update_token(opts, "synthetic-paid-endpoint-token")
+
+      :ok = TursoEx.sync(pool, timeout: 15_000)
+      verify_dataset!(pool)
+    end)
+
+    with_pool(peer_opts, fn pool ->
+      touch!(pool)
+      :ok = TursoEx.update_token(peer_opts, "synthetic-paid-endpoint-token")
+      :ok = TursoEx.sync(pool, timeout: 15_000)
+      verify_dataset!(pool)
+    end)
+
+    IO.puts("new_endpoint_supplied_only_after_offline_restart=PASS")
+    IO.puts("offline_rows_synced_to_new_endpoint=PASS")
+    IO.puts("independent_peer_exact_rows_schema=PASS")
+    IO.puts("row_count=3")
+    IO.puts("distinct_primary_key_count=3")
   end
 
   def run("sync_ready", test_dir, remote_url, _peer_url) do

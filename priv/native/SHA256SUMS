@@ -1,1 +1,3 @@
-c333c1ebf8019237fcc504fc21cf303401def586080b9a7dfcdea746fa4ecde4  priv/native/libturso_ex.so
+a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505  priv/native/cacert.pem
+9d3bcd4637ad8c7335eeb37742ee808fe3bd634a774c1c009ac1a289365a7561  priv/native/libturso_ex.so
+e6c43e3772bbeb18ebcc3420d9bfdd7b2145cef68523bbbc70eebfdc5c1d12f3  priv/native/native-artifact.manifest

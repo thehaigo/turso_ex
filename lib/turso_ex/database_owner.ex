@@ -57,9 +57,14 @@ defmodule TursoEx.DatabaseOwner do
         end
 
       %{kind: :sync} ->
-        {:reply,
-         {:error, %TursoEx.Error{message: "remote_url does not match the open Turso database"}},
-         state}
+        message =
+          if is_nil(remote_url) do
+            "remote_url is not configured for this sync database"
+          else
+            "remote_url does not match the open Turso database"
+          end
+
+        {:reply, {:error, %TursoEx.Error{message: message}}, state}
 
       %{kind: :local} ->
         {:reply, {:error, %TursoEx.Error{message: "database was opened without a sync endpoint"}},
@@ -108,7 +113,7 @@ defmodule TursoEx.DatabaseOwner do
             if MapSet.member?(state.sync_paths, key) do
               {:error,
                {:error,
-                "database path is sync-managed in this application; reopen it with :remote_url"},
+                "database path is sync-managed in this application; reopen it with sync_enabled: true"},
                state}
             else
               open_entry(key, opts, :local, nil, state)
@@ -125,18 +130,29 @@ defmodule TursoEx.DatabaseOwner do
   end
 
   defp open_configuration(opts) do
-    case Keyword.get(opts, :remote_url) do
-      nil -> {:ok, :local, nil}
-      remote_url when is_binary(remote_url) -> {:ok, :sync, remote_url}
-      _ -> {:error, {:error, "remote_url must be a string"}}
+    remote_url = Keyword.get(opts, :remote_url)
+
+    case {remote_url, Keyword.get(opts, :sync_enabled, false)} do
+      {nil, false} ->
+        {:ok, :local, nil}
+
+      {nil, true} ->
+        {:ok, :sync, nil}
+
+      {remote_url, sync_enabled} when is_binary(remote_url) and is_boolean(sync_enabled) ->
+        {:ok, :sync, remote_url}
+
+      {_, _} ->
+        {:error, {:error, "remote_url must be a string and sync_enabled must be a boolean"}}
     end
   end
 
-  defp same_configuration?(%{kind: :local}, opts),
-    do: is_nil(Keyword.get(opts, :remote_url))
-
-  defp same_configuration?(%{kind: :sync, remote_url: remote_url}, opts),
-    do: Keyword.get(opts, :remote_url) == remote_url
+  defp same_configuration?(entry, opts) do
+    case open_configuration(opts) do
+      {:ok, kind, remote_url} -> entry.kind == kind and entry.remote_url == remote_url
+      {:error, _reason} -> false
+    end
+  end
 
   defp open_entry(key, opts, :local, nil, state) do
     path = native_database_path(key, opts)
@@ -147,12 +163,20 @@ defmodule TursoEx.DatabaseOwner do
     end
   end
 
+  defp open_entry({:memory, _remote_url}, _opts, :sync, nil, state, _retained_token) do
+    {:error, {:error, "deferred remote_url requires a file-backed database"}, state}
+  end
+
   defp open_entry(key, opts, :sync, remote_url, state, retained_token) do
     path = native_database_path(key, opts)
     token = retained_token || resolve_token(Keyword.get(opts, :auth_token))
 
-    case Native.open_sync(path, remote_url, token) do
-      {:ok, database} -> store_entry(key, database, :sync, remote_url, state)
+    with {:ok, ca_bundle_pem} <- TursoEx.RootCertificates.prepare_for_sync() do
+      case Native.open_sync(path, remote_url, token, ca_bundle_pem) do
+        {:ok, database} -> store_entry(key, database, :sync, remote_url, state)
+        {:error, reason} -> {:error, reason, state}
+      end
+    else
       {:error, reason} -> {:error, reason, state}
     end
   end

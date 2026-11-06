@@ -42,5 +42,6 @@ turso_ex-*.tar
 *.sqlite
 *.sqlite3
 *.pem
+!priv/native/cacert.pem
 *.key
 .DS_Store

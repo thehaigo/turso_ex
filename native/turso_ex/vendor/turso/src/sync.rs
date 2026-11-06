@@ -15,6 +15,10 @@ use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
     rt::TokioExecutor,
 };
+use rustls::{
+    pki_types::{pem::PemObject, CertificateDer},
+    ClientConfig, RootCertStore,
+};
 use tokio::sync::mpsc;
 use turso_sdk_kit::IoBackend;
 
@@ -96,6 +100,8 @@ pub struct Builder {
     remote_url: Option<String>,
     // Optional authorization token provider (static string or async callback).
     auth_token: Option<AuthTokenFn>,
+    // Optional PEM-encoded CA roots passed explicitly by the embedding application.
+    ca_bundle_pem: Option<String>,
     // Optional custom client identifier used by the sync engine for telemetry/tracing.
     client_name: Option<String>,
     // Optional long-poll timeout when waiting for server changes.
@@ -135,6 +141,7 @@ impl Builder {
             path: path.to_string(),
             remote_url: None,
             auth_token: None,
+            ca_bundle_pem: None,
             client_name: None,
             long_poll_timeout: None,
             bootstrap_if_empty: true,
@@ -220,6 +227,14 @@ impl Builder {
     // If remote_url omitted in configuration - tursodb will try to load it from the metadata file
     pub fn with_remote_url(mut self, remote_url: impl Into<String>) -> Self {
         self.remote_url = Some(remote_url.into());
+        self
+    }
+
+    /// Use the supplied PEM-encoded CA certificates for HTTPS verification.
+    ///
+    /// When set, this bundle replaces platform-native roots for this sync client.
+    pub fn with_ca_bundle_pem(mut self, ca_bundle_pem: impl Into<String>) -> Self {
+        self.ca_bundle_pem = Some(ca_bundle_pem.into());
         self
     }
 
@@ -370,6 +385,9 @@ impl Builder {
             None
         };
 
+        // Build and validate TLS roots before opening the sync-managed database.
+        let http_client = build_sync_http_client(self.ca_bundle_pem.as_deref())?;
+
         // Calculate reserved_bytes from cipher if provided.
         let reserved_bytes = self
             .remote_encryption_cipher
@@ -401,7 +419,7 @@ impl Builder {
                 .map_err(Error::from)?;
 
         // IO worker will process SyncEngine IO queue on a dedicated tokio thread.
-        let io_worker = IoWorker::spawn(sync.clone(), url, self.auth_token.clone());
+        let io_worker = IoWorker::spawn(sync.clone(), url, self.auth_token.clone(), http_client);
 
         // Create (bootstrap + open) database in one go.
         let op = sync.create();
@@ -665,6 +683,64 @@ impl hyper::body::Body for ChunkedBody {
     }
 }
 
+type SyncHttpClient = Client<HttpsConnector<HttpConnector>, ChunkedBody>;
+
+#[cfg(test)]
+mod ca_bundle_tests {
+    use super::build_sync_http_client;
+
+    #[test]
+    fn packaged_ca_bundle_builds_a_tls_client() {
+        const CA_BUNDLE: &str = include_str!("../../../../../priv/native/cacert.pem");
+        assert!(build_sync_http_client(Some(CA_BUNDLE)).is_ok());
+    }
+
+    #[test]
+    fn malformed_ca_bundle_returns_an_error() {
+        assert!(build_sync_http_client(Some("not a PEM certificate")).is_err());
+    }
+}
+
+fn build_sync_http_client(ca_bundle_pem: Option<&str>) -> Result<SyncHttpClient> {
+    let tls_builder = match ca_bundle_pem {
+        Some(pem) => {
+            let mut roots = RootCertStore::empty();
+            let mut certificate_count = 0;
+
+            for certificate in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+                let certificate = certificate.map_err(|error| {
+                    Error::Error(format!("failed to parse CA bundle PEM: {error}"))
+                })?;
+                roots.add(certificate).map_err(|error| {
+                    Error::Error(format!("invalid certificate in CA bundle: {error}"))
+                })?;
+                certificate_count += 1;
+            }
+
+            if certificate_count == 0 {
+                return Err(Error::Error(
+                    "CA bundle PEM contains no X.509 certificates".into(),
+                ));
+            }
+
+            let config = ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            HttpsConnector::<HttpConnector>::builder().with_tls_config(config)
+        }
+        None => HttpsConnector::<HttpConnector>::builder()
+            .with_native_roots()
+            .map_err(|error| {
+                Error::Error(format!(
+                    "failed to load native root CA certificates: {error}"
+                ))
+            })?,
+    };
+
+    let https = tls_builder.https_or_http().enable_http1().build();
+    Ok(Client::builder(TokioExecutor::new()).build::<_, ChunkedBody>(https))
+}
+
 // The IO worker owns a dedicated Tokio runtime on a separate thread, and processes
 // the SyncEngine IO queue (HTTP and atomic file operations).
 struct IoWorker {
@@ -679,6 +755,7 @@ impl IoWorker {
         sync: Arc<turso_sync_sdk_kit::rsapi::TursoDatabaseSync<Bytes>>,
         base_url: Option<String>,
         auth_token: Option<AuthTokenFn>,
+        client: SyncHttpClient,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel::<()>();
         let wakers = Arc::new(Mutex::new(Vec::new()));
@@ -700,7 +777,7 @@ impl IoWorker {
                     .expect("failed to build IO runtime");
 
                 rt.block_on(async move {
-                    IoWorker::run_loop(weak_sync, base_url, auth_token, rx, wakers).await
+                    IoWorker::run_loop(weak_sync, base_url, auth_token, client, rx, wakers).await
                 });
             })
             .expect("failed to spawn IO worker thread");
@@ -734,21 +811,10 @@ impl IoWorker {
         sync: Weak<turso_sync_sdk_kit::rsapi::TursoDatabaseSync<Bytes>>,
         base_url: Option<String>,
         auth_token: Option<AuthTokenFn>,
+        client: SyncHttpClient,
         mut rx: mpsc::UnboundedReceiver<()>,
         wakers: Arc<Mutex<Vec<Waker>>>,
     ) {
-        // Create HTTPS-capable Hyper client.
-        let mut http_connector = HttpConnector::new();
-        http_connector.enforce_http(false);
-        let https: HttpsConnector<HttpConnector> = HttpsConnector::<HttpConnector>::builder()
-            .with_native_roots()
-            .expect("failed to load native root CA certificates")
-            .https_or_http()
-            .enable_http1()
-            .build();
-        let client: Client<HttpsConnector<HttpConnector>, ChunkedBody> =
-            Client::builder(TokioExecutor::new()).build::<_, ChunkedBody>(https);
-
         while rx.recv().await.is_some() {
             let Some(sync) = sync.upgrade() else {
                 break;

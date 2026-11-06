@@ -42,6 +42,7 @@ sync = [
     "dep:hyper",
     "dep:tokio",
     "dep:hyper-rustls",
+    "dep:rustls",
     "dep:hyper-util",
     "dep:http-body-util",
     "dep:bytes",
@@ -104,6 +105,15 @@ features = [
     "http1",
     "tokio",
 ]
+optional = true
+
+[dependencies.rustls]
+version = "0.23"
+features = [
+    "std",
+    "tls12",
+]
+default-features = false
 optional = true
 
 [dependencies.thiserror]

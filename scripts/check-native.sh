@@ -14,4 +14,5 @@ check_package "$root"
 if [ -d "$root/native-assets" ]; then
   check_package "$root/native-assets/ios-device"
   check_package "$root/native-assets/ios-simulator"
+  check_package "$root/native-assets/android-arm64-v8a"
 fi

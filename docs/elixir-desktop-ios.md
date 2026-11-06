@@ -51,3 +51,9 @@ The iOS `run_mix` already excludes `.so` files from `app.zip`; this cleanup also
 - ElixirDesktop runtime integration is limited to the assigned iOS runtime task and does not add Android archives.
 - RUNTIMES_APP_ROOT must point to the app's generated project root, not to the turso_ex dependency directory.
 - The production runtime task, full liberlang.xcframework rebuild, and physical-device NIF run remain pending.
+
+## 2026-10-17 — refreshed archive status
+
+The latest source fingerprint is `2c986f70d4371d8e79a2dd9bab3ef4d7663af4c3e3ef921726ea71593f023dbc` (Cargo.lock SHA-256 `19fa166344d5deea998411d4f1b17f5f22187b64bb7808e2f4470dc61f2768ac`). The iOS device archive SHA-256 is `1f1b59303533d7137ebbdd37a0f93d0a5c927987ff47dc1a9821768b93c344c5`; the iOS Simulator archive SHA-256 is `36fdeb988ca59dd536be221382f54265402ada58f271ef2a5eb6ad3497efc2bd`. Their Hex asset tar checksums are `ac0234dc2f77c092a0edc4e64736abafe89c45ec64552e068bc7571e744eedef` and `f7d73b656608a8f1b0cdd55b3d8d1005d3808ffe359a80b21a8daeff8adc86ff`, respectively. The manifests and archive bytes agree; both archives are arm64, with iOS minimum 17.4.
+
+These checksum/build checks do not establish current-source NIF loading in an ElixirDesktop app. The only app-level Simulator proof is for an earlier source fingerprint. The current-source app smoke, production `mix package.ios.runtime` / `liberlang.xcframework` path, and physical iPhone NIF run remain pending. The host Hex package consumer can run with Cargo and Rustc absent, but the supported iOS consumer app path is not yet verified without Rust/Cargo. Do not boot another Simulator; use only the existing approved Simulator after the shared runtime owner releases the tree and a low-load slot is available.

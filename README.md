@@ -6,11 +6,11 @@ The Rust dependency is pinned to the official `turso` crate 0.8.2 with the `sync
 
 ## Status
 
-See the [implementation plan](docs/implementation-plan.md), [verification log](docs/verification.md), and [Trareco compatibility matrix](docs/trareco-compatibility.md). A sync-ready database can open offline without a token when `remote_url` is configured from the start. An active local-only handle cannot be promoted. After all handles close, the file can be explicitly reopened with `remote_url`, but earlier local writes are not guaranteed to be sync-tracked.
+See the [implementation plan](docs/implementation-plan.md), [verification log](docs/verification.md), and [Trareco compatibility matrix](docs/trareco-compatibility.md). A database that may sync later must use the sync engine from its first write. Open it with `sync_enabled: true` and no `remote_url` when signup/purchase has not supplied an endpoint yet; after closing every handle, reopen the same file with the first `remote_url` and then set the authenticated token. A plain local-only database is not retroactively sync-tracked.
 
 A prior arm64 iOS Simulator app smoke passed static NIF SQL/BLOB read-write against an earlier package snapshot. It is historical evidence and does not cover the latest per-fetch SQL-timeout source.
 
-The final-source iOS archives were rebuilt from source-tree fingerprint a308a7d0b270db6e19c6a87c8293c67e4c1704b90f2385d3a5d3fdbdc2f1f2dd and Cargo.lock hash 19fa166344d5deea998411d4f1b17f5f22187b64bb7808e2f4470dc61f2768ac. A test-only iOS Simulator link succeeded with the packaged arm64 archive, static NIF table, and _turso_ex_nif_init; vtool reported IOSSIMULATOR, minimum OS 17.4. The corrected smoke on the existing iPhone 16 Pro Simulator completed SQL create/insert/select, a 4-byte BLOB round-trip, pool close, and readback. A separate fresh-process check committed a synthetic ID/BLOB row, terminated the first app process, preserved the same app data container and its main DB plus WAL, then read the exact row in a second app process with a SELECT-only data query. Managed connection startup still applies its connection-local foreign-key PRAGMA. The app remains installed with its synthetic data. The full production runtime packaging task and physical iOS device run remain unverified.
+On 2026-11-06, the current TursoEx native inputs (`e75a48c445f1b5527005712657f0f8e116b0ca2e3d23b0294b22d05f6f0d0f2d`; Cargo.lock `72fb1319a4a87de66080bf866a3101bf80ccd46d599254ca4a38b3dbdc18a471`) were built offline for macOS arm64, iOS arm64 device and Simulator, and Android arm64. Format-2 artifact manifests and checksums pass for every packaged target. This proves compilation and package integrity only: the updated mobile artifacts have not been loaded or exercised in Simulator/device runtime, the full production runtime packaging task is unverified, and no real Cloud push was run. Physical iPhone sync, Android JNI/runtime, and authenticated per-user authorization remain unverified. Keep this package unpublished and do not use it with real user data until the platform runtime and sync acceptance gates pass.
 
 The separate 2026-10-11 IEx/reload probe reached the target prompt but its first snapshot request failed to send (target_request_send_failed), producing no evaluation result.
 
@@ -57,17 +57,25 @@ The task requires the release root, its `lib` directory, application directories
 
 ## Sync setup
 
-For offline writes that may sync after signup, configure remote_url when first opening the database, but leave auth_token unset until authentication:
+When the endpoint is not known until signup or purchase, select the sync engine at the first open and omit both endpoint and token:
 
-    opts = [database: "notes.db", remote_url: endpoint, auth_token: nil]
-    {:ok, pool} = TursoEx.start_link(opts)
+    deferred_opts = [database: "notes.db", sync_enabled: true]
+    {:ok, pool} = TursoEx.start_link(deferred_opts)
 
-    # Local SQL can run while the device is offline and the user is unauthenticated.
-    # After login:
-    :ok = TursoEx.update_token(opts, access_token)
+    # Local SQL runs offline. The Turso sync engine records changes from the start.
+    {:ok, _} = TursoEx.execute(pool, "CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+    :ok = Supervisor.stop(pool)
+
+After the endpoint is supplied, close all handles first, reopen with the same file and endpoint, then set the token and sync:
+
+    sync_opts = [database: "notes.db", sync_enabled: true, remote_url: endpoint, auth_token: nil]
+    {:ok, pool} = TursoEx.start_link(sync_opts)
+
+    # After authentication:
+    :ok = TursoEx.update_token(sync_opts, access_token)
     :ok = TursoEx.sync(pool)
 
-The offline open/write path, official local sync server first pull/push, bidirectional insert/update, recovery after server loss, and process restart have passed synthetic tests. A delay-proxy test also confirmed Rust-side timeout cancellation and retry using the same pool. The official local server does not enforce user permissions, so the library-side Cloud smoke remains a separate, explicitly user-run check. Its successful basic round-trip is recorded from user-provided output; per-user authorization and token lifecycle remain unverified. The regular test suite never connects to Cloud. A plain local database opened without `remote_url` cannot use `update_token/2` or `sync/1` later. Authentication, token refresh policy, and remote database provisioning remain the host application's responsibility. The current owner keeps the latest token in process memory across native-handle reconnect; it is not persisted to disk.
+The offline open/write path, first endpoint assignment after a separate BEAM restart, official local sync server first pull/push, bidirectional updates, recovery after server loss, and process restart have passed synthetic tests. A delay-proxy test also confirmed Rust-side timeout cancellation and retry using the same pool. The official local server does not enforce user permissions, so the library-side Cloud smoke remains a separate, explicitly user-run check. Its successful basic round-trip is recorded from user-provided output; per-user authorization and token lifecycle remain unverified. The regular test suite never connects to Cloud. A plain local-only database opened without `sync_enabled: true` cannot use `update_token/2` or `sync/1` later, and its earlier writes are not guaranteed to be sync-tracked after an endpoint is added. Authentication, token refresh policy, and remote database provisioning remain the host application's responsibility. The current owner keeps the latest token in process memory across native-handle reconnect; it is not persisted to disk.
 
 sync/1 shares the caller's absolute monotonic deadline with DBConnection and the Rust future. Its caller timeout defaults to DBConnection's 15 seconds; sync_timeout defaults to 30 seconds and is shortened to leave a small return margin. An explicit timeout or deadline is honored. When caller timeout is infinity with no deadline, sync_timeout bounds the Rust call.
 
@@ -87,7 +95,7 @@ File-backed Ecto migrations take an OS lock beside the canonical database path, 
 
 ## Database path ownership and foreign keys
 
-Managed DBConnection connections canonicalize file paths (including symlinked parent/file paths) and pass that same canonical path to the native open call. Opening the path concurrently with a different local/sync mode or remote endpoint fails. A path that has been opened for sync remains sync-managed for the lifetime of the `DatabaseOwner` process; always pass `remote_url` again after reconnect or application restart. This in-process guard does not coordinate separate BEAM VMs, so do not open one database file from multiple VMs. It assumes the application-controlled database directory is not concurrently replaced or retargeted by another process between canonicalization and the filesystem open; it is not an inter-process filesystem lock.
+Managed DBConnection connections canonicalize file paths (including symlinked parent/file paths) and pass that same canonical path to the native open call. Opening the path concurrently with a different local/sync mode or remote endpoint fails. A path that has been opened for sync remains sync-managed for the lifetime of the `DatabaseOwner` process; always pass `sync_enabled: true` after reconnect or application restart, and pass `remote_url` once an endpoint has been assigned. This in-process guard does not coordinate separate BEAM VMs, so do not open one database file from multiple VMs. It assumes the application-controlled database directory is not concurrently replaced or retargeted by another process between canonicalization and the filesystem open; it is not an inter-process filesystem lock.
 
 After every handle for a file is closed, explicitly reopening it with a different `remote_url` is allowed. That changes the configured sync endpoint only. It does not switch the signed-in account, isolate the file's existing rows, or safely migrate data between users/endpoints. The host application must provide the required authorization, data segregation, and any migration policy. Use a separate file when endpoint/user data must remain isolated.
 

@@ -138,8 +138,12 @@ defmodule TursoExTest do
 
     try do
       assert {:ok, _result} = TursoEx.query(reopened_pool, "SELECT 1")
-      assert {:error, %TursoEx.Error{message: message}} = TursoEx.sync(reopened_pool)
+
+      assert {:error, %TursoEx.Error{code: :sync_pull, message: message}} =
+               TursoEx.sync(reopened_pool)
+
       refute message =~ "sync auth token is not available"
+      refute message =~ "synthetic-reconnect-token"
     after
       Supervisor.stop(reopened_pool)
       File.rm(path)
@@ -170,7 +174,9 @@ defmodule TursoExTest do
              TursoEx.execute(pool, "INSERT INTO offline_notes(body) VALUES (?)", ["local draft"])
 
     assert :ok = TursoEx.update_token(opts, "synthetic-test-token")
-    assert {:error, %TursoEx.Error{}} = TursoEx.sync(pool)
+    assert {:error, %TursoEx.Error{code: :sync_pull, message: message}} = TursoEx.sync(pool)
+    assert message == "Cloud pull failed" or message == "Cloud pull timed out"
+    refute message =~ "synthetic-test-token"
 
     assert {:ok, %TursoEx.Result{rows: [["local draft"]]}} =
              TursoEx.query(pool, "SELECT body FROM offline_notes")

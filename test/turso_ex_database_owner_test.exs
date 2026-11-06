@@ -128,6 +128,17 @@ defmodule TursoEx.DatabaseOwnerTest do
 
       stop_pool(pool)
     end
+
+    deferred_memory_opts = [database: :memory, sync_enabled: true, pool_size: 1]
+    assert {:ok, _} = Application.ensure_all_started(:turso_ex)
+
+    assert {:error, %TursoEx.Error{message: message}} =
+             DatabaseOwner.acquire(
+               TursoEx.database_key(deferred_memory_opts),
+               deferred_memory_opts
+             )
+
+    assert message =~ "deferred remote_url requires a file-backed database"
   end
 
   test "one file rejects concurrent local/sync and different remote configurations" do
@@ -196,6 +207,56 @@ defmodule TursoEx.DatabaseOwnerTest do
     assert :ok = TursoEx.update_token(sync_opts, "synthetic-owner-token-3")
   end
 
+  test "sync-enabled offline file can receive its first remote URL after restart" do
+    database = temp_path("owner_deferred_remote")
+    deferred_opts = [database: database, sync_enabled: true, pool_size: 1]
+
+    first_remote_opts =
+      Keyword.merge(deferred_opts,
+        remote_url: "http://127.0.0.1:9",
+        auth_token: nil,
+        sync_enabled: true
+      )
+
+    second_remote_opts =
+      Keyword.put(first_remote_opts, :remote_url, "http://127.0.0.1:10")
+
+    on_exit(fn -> cleanup_database(database) end)
+
+    offline_pool = start_pool(deferred_opts)
+    on_exit(fn -> stop_pool(offline_pool) end)
+
+    assert {:ok, _} =
+             TursoEx.execute(offline_pool, "CREATE TABLE deferred_remote (id TEXT PRIMARY KEY)")
+
+    assert {:ok, %TursoEx.Result{num_rows: 1}} =
+             TursoEx.execute(offline_pool, "INSERT INTO deferred_remote VALUES (?)", [
+               "offline-row"
+             ])
+
+    assert {:error, %TursoEx.Error{message: message}} =
+             TursoEx.update_token(deferred_opts, "synthetic-before-endpoint-token")
+
+    assert message =~ "remote_url is not configured"
+    stop_pool(offline_pool)
+
+    linked_pool = start_pool(first_remote_opts)
+
+    assert {:ok, %TursoEx.Result{rows: [["offline-row"]]}} =
+             TursoEx.query(linked_pool, "SELECT id FROM deferred_remote")
+
+    assert :ok = TursoEx.update_token(first_remote_opts, "synthetic-after-endpoint-token")
+    stop_pool(linked_pool)
+
+    retargeted_pool = start_pool(second_remote_opts)
+
+    assert {:ok, %TursoEx.Result{rows: [["offline-row"]]}} =
+             TursoEx.query(retargeted_pool, "SELECT id FROM deferred_remote")
+
+    assert :ok = TursoEx.update_token(second_remote_opts, "synthetic-new-endpoint-token")
+    stop_pool(retargeted_pool)
+  end
+
   test "parallel opens of one path with different modes allow exactly one configuration" do
     database = temp_path("owner_parallel")
     key = TursoEx.database_key(database: database)
@@ -255,7 +316,18 @@ defmodule TursoEx.DatabaseOwnerTest do
   end
 
   defp cleanup_database(path) do
-    Enum.each([path, path <> "-wal", path <> "-shm"], &File.rm/1)
+    Enum.each(
+      [
+        path,
+        path <> "-wal",
+        path <> "-shm",
+        path <> "-info",
+        path <> "-changes",
+        path <> "-wal-revert",
+        Path.rootname(path) <> ".db-log"
+      ],
+      &File.rm/1
+    )
   end
 
   defp native_marker_count(path) do
