@@ -4,6 +4,8 @@ Prebuilt static Rustler NIF archive for the `aarch64-apple-ios` device target. T
 
 The archive is built with the official Rust `turso` crate pinned to `=0.8.2` and the `sync` feature. Its minimum iOS version is 17.4. `priv/native/SHA256SUMS` records the archive checksum.
 
+From the source checkout root, run `scripts/fetch-native-assets.sh ios-device` to restore the verified archive.
+
 From the TursoEx source checkout, build it with:
 
 ```sh

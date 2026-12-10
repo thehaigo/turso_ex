@@ -24,9 +24,29 @@ Host development builds use Rust/Cargo explicitly:
 
 The Hex distribution uses three packages because each iOS archive approaches Hex's 16 MiB compressed package limit: the turso_ex library/host NIF, turso_ex_ios_device, and turso_ex_ios_simulator. Each iOS asset package carries one archive and its own SHA-256 manifest. Runtime consumers on the supported arm64 iOS device and arm64 iOS Simulator targets do not need Rust or Cargo. A local consumer release built from the unpacked package trees also completed without Cargo. Other host OS/CPU combinations are not claimed as supported by this package set. Missing or invalid archives fail the ElixirDesktop runtime task; it does not invoke Cargo as a fallback.
 
+## Get the mobile native archives
+
+The Android arm64 and both iOS arm64 static archives are distributed through
+GitHub Releases rather than tracked in new Git commits. From this checkout
+run:
+
+    scripts/fetch-native-assets.sh
+
+The script downloads the release pinned in `native-assets/release-tag`,
+checks the compressed and unpacked SHA-256 digests and restores the original
+asset-package paths. To fetch just one target, pass `ios-device`,
+`ios-simulator`, or `android-arm64-v8a`. To use previously downloaded release
+assets, add `--from DIRECTORY`. Existing non-matching archives are left
+untouched.
+
+Run this before using this checkout with `mix mobile.new --turso-ex-path` or
+staging the mobile runtimes. The released legacy artifacts mirror binaries
+already in Git; this migration does not publish a new Hex package or certify
+the binaries for production use. The macOS development NIF is unchanged.
+
 ## iOS targets
 
-The checked-in iOS static archives target arm64 device and arm64 Simulator, with minimum OS 17.4. They are built one target at a time:
+The iOS static archives target arm64 device and arm64 Simulator, with minimum OS 17.4. They are built one target at a time:
 
     scripts/build-native.sh aarch64-apple-ios
     scripts/build-native.sh aarch64-apple-ios-sim

@@ -4,6 +4,8 @@ Prebuilt static Rustler NIF archive for Android `arm64-v8a` (`aarch64-linux-andr
 
 The archive is built with the official Rust `turso` crate pinned to `=0.8.2` and the `sync` feature. `priv/native/SHA256SUMS` records its checksum, and `priv/native/native-artifact.manifest` records the frozen source and toolchain provenance.
 
+From the source checkout root, run `scripts/fetch-native-assets.sh android-arm64-v8a` to restore the verified archive.
+
 Maintainers can reproduce it from the TursoEx source checkout with an Android NDK installed:
 
 ```sh

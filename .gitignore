@@ -45,3 +45,7 @@ turso_ex-*.tar
 !priv/native/cacert.pem
 *.key
 .DS_Store
+
+# Mobile static archives are retrieved from versioned GitHub release assets.
+/native-assets/*/priv/native/*/*/libturso_ex.a
+/native-assets/*/priv/native/*/*/.fetch-native-assets.*/

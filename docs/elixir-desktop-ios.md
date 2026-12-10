@@ -2,6 +2,12 @@
 
 ## App dependency and runtime profile
 
+Before using a local TursoEx checkout, run
+`scripts/fetch-native-assets.sh` from its root. It verifies the pinned release
+and materializes the archives in the existing asset-package paths. This is not
+needed when using already-provisioned asset packages.
+
+
 Hex limits a compressed package to 16 MiB, while each Rust iOS archive compresses to about 14.9 MiB. The native artifacts therefore live in separate asset-only Hex packages. The app must depend on turso_ex, turso_ex_ios_device, and turso_ex_ios_simulator before packaging its iOS runtime. The runtime task reads each archive and its checksum from the matching dependency directory under RUNTIMES_APP_ROOT/deps.
 
 Add this marker to the generated app root:
